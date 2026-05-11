@@ -2,8 +2,6 @@
 
 > Connect Claude Desktop to your Obsidian vault. Chat with your notes, and never lose project context across AI sessions again.
 
-[![MCP Server](https://glama.ai/mcp/servers/3wko1bhuek/badge)](https://glama.ai/mcp/servers/3wko1bhuek)
-
 ---
 
 ## The Problem
