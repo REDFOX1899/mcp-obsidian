@@ -7,6 +7,8 @@ from mcp.types import (
 )
 import json
 import os
+import re
+from datetime import date, datetime
 from . import obsidian
 
 api_key = os.getenv("OBSIDIAN_API_KEY", "")
@@ -628,5 +630,393 @@ class RecentChangesToolHandler(ToolHandler):
             TextContent(
                 type="text",
                 text=json.dumps(results, indent=2)
+            )
+        ]
+
+
+class CreateProjectToolHandler(ToolHandler):
+    def __init__(self):
+        super().__init__("obsidian_create_project")
+
+    def get_tool_description(self):
+        return Tool(
+            name=self.name,
+            description=(
+                "Create a new project in the Obsidian vault under Projects/<name>/ with a README, "
+                "task checklist, and sessions folder. Call this once at the start of a new multi-session project."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_name": {
+                        "type": "string",
+                        "description": "Name of the project (used as the folder name)"
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "The problem being solved or what the project will produce"
+                    },
+                    "tech_stack": {
+                        "type": "string",
+                        "description": "Technologies, frameworks, or tools being used",
+                        "default": ""
+                    },
+                    "initial_tasks": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Initial list of components or tasks to build",
+                        "default": []
+                    }
+                },
+                "required": ["project_name", "goal"]
+            }
+        )
+
+    def run_tool(self, args: dict) -> Sequence[TextContent | ImageContent | EmbeddedResource]:
+        if "project_name" not in args or "goal" not in args:
+            raise RuntimeError("project_name and goal are required")
+
+        api = obsidian.Obsidian(api_key=api_key, host=obsidian_host)
+
+        name = args["project_name"]
+        goal = args["goal"]
+        tech_stack = args.get("tech_stack", "") or "_Not specified_"
+        initial_tasks = args.get("initial_tasks", [])
+        today = date.today().isoformat()
+        base = f"Projects/{name}"
+
+        readme = f"""---
+project: {name}
+created: {today}
+status: active
+---
+
+# {name}
+
+## Goal
+{goal}
+
+## Tech Stack
+{tech_stack}
+
+## Key Decisions
+_Decisions will be recorded here as the project evolves._
+"""
+        task_lines = "\n".join(f"- [ ] {t}" for t in initial_tasks) if initial_tasks else "- [ ] Add your first task"
+        tasks = f"# Tasks: {name}\n\n{task_lines}\n"
+
+        api.put_content(f"{base}/README.md", readme)
+        api.put_content(f"{base}/TASKS.md", tasks)
+        api.put_content(f"{base}/sessions/.keep", "_session logs will appear here_\n")
+
+        return [
+            TextContent(
+                type="text",
+                text=f"Project '{name}' created at {base}/\n- {base}/README.md\n- {base}/TASKS.md\n- {base}/sessions/"
+            )
+        ]
+
+
+class SaveSessionToolHandler(ToolHandler):
+    def __init__(self):
+        super().__init__("obsidian_save_session")
+
+    def get_tool_description(self):
+        return Tool(
+            name=self.name,
+            description=(
+                "Save a concise log of the current work session to the project in Obsidian. "
+                "Call this at the end of each session so future conversations can resume with full context."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_name": {
+                        "type": "string",
+                        "description": "Name of the project"
+                    },
+                    "accomplished": {
+                        "type": "string",
+                        "description": "What was built, explored, or completed this session"
+                    },
+                    "decisions": {
+                        "type": "string",
+                        "description": "Key technical or design decisions made",
+                        "default": ""
+                    },
+                    "problems_solved": {
+                        "type": "string",
+                        "description": "Bugs, blockers, or confusion that was resolved",
+                        "default": ""
+                    },
+                    "next_steps": {
+                        "type": "string",
+                        "description": "What to work on in the next session"
+                    }
+                },
+                "required": ["project_name", "accomplished", "next_steps"]
+            }
+        )
+
+    def run_tool(self, args: dict) -> Sequence[TextContent | ImageContent | EmbeddedResource]:
+        if not all(k in args for k in ["project_name", "accomplished", "next_steps"]):
+            raise RuntimeError("project_name, accomplished, and next_steps are required")
+
+        api = obsidian.Obsidian(api_key=api_key, host=obsidian_host)
+
+        name = args["project_name"]
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        today = date.today().isoformat()
+        decisions = args.get("decisions") or "_None recorded_"
+        problems_solved = args.get("problems_solved") or "_None recorded_"
+
+        entry = f"""
+---
+
+## Session — {now}
+
+### Accomplished
+{args['accomplished']}
+
+### Decisions Made
+{decisions}
+
+### Problems Solved
+{problems_solved}
+
+### Next Steps
+{args['next_steps']}
+"""
+        filepath = f"Projects/{name}/sessions/{today}.md"
+        api.append_content(filepath, entry)
+
+        return [
+            TextContent(
+                type="text",
+                text=f"Session saved to {filepath}"
+            )
+        ]
+
+
+class GetProjectContextToolHandler(ToolHandler):
+    def __init__(self):
+        super().__init__("obsidian_get_project_context")
+
+    def get_tool_description(self):
+        return Tool(
+            name=self.name,
+            description=(
+                "Load the full context of a project — goal, tech stack, task list, and recent session logs — "
+                "assembled into one block. Use this at the start of a new conversation to orient Claude to the current project state."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_name": {
+                        "type": "string",
+                        "description": "Name of the project to load context for"
+                    },
+                    "num_sessions": {
+                        "type": "integer",
+                        "description": "Number of most recent session logs to include (default: 3)",
+                        "default": 3,
+                        "minimum": 1,
+                        "maximum": 10
+                    }
+                },
+                "required": ["project_name"]
+            }
+        )
+
+    def run_tool(self, args: dict) -> Sequence[TextContent | ImageContent | EmbeddedResource]:
+        if "project_name" not in args:
+            raise RuntimeError("project_name is required")
+
+        api = obsidian.Obsidian(api_key=api_key, host=obsidian_host)
+        name = args["project_name"]
+        num_sessions = args.get("num_sessions", 3)
+        base = f"Projects/{name}"
+        parts = []
+
+        try:
+            readme = api.get_file_contents(f"{base}/README.md")
+            parts.append(f"## Project Overview\n\n{readme}")
+        except Exception:
+            parts.append(f"## Project Overview\n\n_README not found for project '{name}'_")
+
+        try:
+            tasks = api.get_file_contents(f"{base}/TASKS.md")
+            total = len(re.findall(r"- \[[ x]\]", tasks, re.IGNORECASE))
+            done = len(re.findall(r"- \[x\]", tasks, re.IGNORECASE))
+            parts.append(f"## Task List ({done}/{total} done)\n\n{tasks}")
+        except Exception:
+            parts.append("## Task List\n\n_TASKS.md not found_")
+
+        try:
+            all_files = api.list_files_in_dir(f"{base}/sessions")
+            # Paths are relative to the sessions folder (e.g. "2026-05-10.md")
+            session_files = sorted(
+                [f for f in all_files if f.endswith(".md")],
+                reverse=True
+            )[:num_sessions]
+
+            if session_files:
+                session_parts = []
+                for sf in session_files:
+                    # Normalise to vault-root path
+                    path = sf if sf.startswith("Projects/") else f"{base}/sessions/{sf}"
+                    try:
+                        session_parts.append(api.get_file_contents(path))
+                    except Exception:
+                        pass
+                if session_parts:
+                    parts.append(f"## Recent Sessions (last {len(session_parts)})\n\n" + "\n".join(session_parts))
+            else:
+                parts.append("## Recent Sessions\n\n_No sessions recorded yet_")
+        except Exception:
+            parts.append("## Recent Sessions\n\n_Could not load session logs_")
+
+        context = f"# Project Context: {name}\n\n" + "\n\n---\n\n".join(parts)
+
+        return [
+            TextContent(
+                type="text",
+                text=context
+            )
+        ]
+
+
+class UpdateTaskToolHandler(ToolHandler):
+    def __init__(self):
+        super().__init__("obsidian_update_task")
+
+    def get_tool_description(self):
+        return Tool(
+            name=self.name,
+            description=(
+                "Mark a task as complete or incomplete in a project's TASKS.md. "
+                "Finds the task by partial text match (case-insensitive)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "project_name": {
+                        "type": "string",
+                        "description": "Name of the project"
+                    },
+                    "task_text": {
+                        "type": "string",
+                        "description": "Text of the task to find (partial match is fine)"
+                    },
+                    "completed": {
+                        "type": "boolean",
+                        "description": "True to mark done (- [x]), False to mark not done (- [ ]). Defaults to true.",
+                        "default": True
+                    }
+                },
+                "required": ["project_name", "task_text"]
+            }
+        )
+
+    def run_tool(self, args: dict) -> Sequence[TextContent | ImageContent | EmbeddedResource]:
+        if "project_name" not in args or "task_text" not in args:
+            raise RuntimeError("project_name and task_text are required")
+
+        api = obsidian.Obsidian(api_key=api_key, host=obsidian_host)
+        name = args["project_name"]
+        task_text = args["task_text"].lower()
+        completed = args.get("completed", True)
+        filepath = f"Projects/{name}/TASKS.md"
+
+        content = api.get_file_contents(filepath)
+        lines = content.split("\n")
+        new_lines = []
+        matched_tasks = []
+
+        for line in lines:
+            stripped = line.strip()
+            is_task = bool(re.match(r"- \[[ xX]\]", stripped))
+            if is_task and task_text in stripped.lower():
+                if completed:
+                    line = re.sub(r"- \[ \]", "- [x]", line, count=1)
+                else:
+                    line = re.sub(r"- \[x\]", "- [ ]", line, flags=re.IGNORECASE, count=1)
+                label = re.sub(r"^- \[[ xX]\]\s*", "", stripped)
+                matched_tasks.append(label)
+            new_lines.append(line)
+
+        if not matched_tasks:
+            raise RuntimeError(f"No task matching '{args['task_text']}' found in {filepath}")
+
+        api.put_content(filepath, "\n".join(new_lines))
+        status = "complete" if completed else "incomplete"
+
+        return [
+            TextContent(
+                type="text",
+                text=f"Marked {len(matched_tasks)} task(s) as {status} in {filepath}:\n" +
+                     "\n".join(f"  - {t}" for t in matched_tasks)
+            )
+        ]
+
+
+class ListProjectsToolHandler(ToolHandler):
+    def __init__(self):
+        super().__init__("obsidian_list_projects")
+
+    def get_tool_description(self):
+        return Tool(
+            name=self.name,
+            description="List all projects in the vault's Projects/ folder with task completion status and last session date.",
+            inputSchema={
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        )
+
+    def run_tool(self, args: dict) -> Sequence[TextContent | ImageContent | EmbeddedResource]:
+        api = obsidian.Obsidian(api_key=api_key, host=obsidian_host)
+
+        try:
+            entries = api.list_files_in_dir("Projects")
+        except Exception as e:
+            raise RuntimeError(f"Could not list Projects/ folder: {e}")
+
+        # Subdirectories are returned with a trailing slash
+        project_names = sorted(e.rstrip("/") for e in entries if e.endswith("/"))
+
+        if not project_names:
+            return [TextContent(type="text", text="No projects found under Projects/ in the vault.")]
+
+        lines = ["# Projects\n"]
+        for name in project_names:
+            tasks_done, tasks_total = 0, 0
+            last_session = None
+
+            try:
+                tasks_content = api.get_file_contents(f"Projects/{name}/TASKS.md")
+                tasks_total = len(re.findall(r"- \[[ x]\]", tasks_content, re.IGNORECASE))
+                tasks_done = len(re.findall(r"- \[x\]", tasks_content, re.IGNORECASE))
+            except Exception:
+                pass
+
+            try:
+                session_entries = api.list_files_in_dir(f"Projects/{name}/sessions")
+                # Entries are relative filenames like "2026-05-10.md"
+                dated = sorted(f for f in session_entries if re.match(r"\d{4}-\d{2}-\d{2}\.md$", f))
+                if dated:
+                    last_session = dated[-1].replace(".md", "")
+            except Exception:
+                pass
+
+            task_str = f"{tasks_done}/{tasks_total} tasks done" if tasks_total > 0 else "no tasks"
+            session_str = f"last session: {last_session}" if last_session else "no sessions yet"
+            lines.append(f"- **{name}** — {task_str} | {session_str}")
+
+        return [
+            TextContent(
+                type="text",
+                text="\n".join(lines)
             )
         ]

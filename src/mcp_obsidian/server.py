@@ -54,6 +54,11 @@ add_tool_handler(tools.BatchGetFileContentsToolHandler())
 add_tool_handler(tools.PeriodicNotesToolHandler())
 add_tool_handler(tools.RecentPeriodicNotesToolHandler())
 add_tool_handler(tools.RecentChangesToolHandler())
+add_tool_handler(tools.CreateProjectToolHandler())
+add_tool_handler(tools.SaveSessionToolHandler())
+add_tool_handler(tools.GetProjectContextToolHandler())
+add_tool_handler(tools.UpdateTaskToolHandler())
+add_tool_handler(tools.ListProjectsToolHandler())
 
 @app.list_tools()
 async def list_tools() -> list[Tool]:
